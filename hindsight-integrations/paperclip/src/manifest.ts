@@ -1,5 +1,19 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 
+export const reflectTool = {
+  displayName: "Reflect on Memory",
+  description:
+    "Ask Hindsight to synthesize an answer across memories. Use hindsight_recall for individual facts.",
+  parametersSchema: {
+    type: "object",
+    required: ["query"],
+    additionalProperties: false,
+    properties: {
+      query: { type: "string", pattern: "\\S", description: "Question to answer from memory" },
+    },
+  },
+};
+
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip-plugin-hindsight",
   apiVersion: 1,
@@ -103,7 +117,7 @@ const manifest: PaperclipPluginManifestV1 = {
         type: "array",
         title: "Enabled Agent IDs",
         description:
-          "Restrict Hindsight recall/retain to these agent IDs only. Leave empty to enable for all agents (default).",
+          "Restrict Hindsight memory access to these agent IDs only. Leave empty to enable for all agents (default).",
         items: { type: "string" },
       },
     },
@@ -125,6 +139,7 @@ const manifest: PaperclipPluginManifestV1 = {
         },
       },
     },
+    { name: "hindsight_reflect", ...reflectTool },
     {
       name: "hindsight_retain",
       displayName: "Save to Memory",

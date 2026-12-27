@@ -14,12 +14,14 @@
  *
  * Agent tools (callable mid-run):
  *   hindsight_recall(query)   → search memory, returns relevant context
+ *   hindsight_reflect(query)  → synthesize an answer from memory
  *   hindsight_retain(content) → store content in memory immediately
  */
 
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import type { EnvSecretRefBinding, PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { HindsightClient, formatMemories } from "./client.js";
+import { reflectTool } from "./manifest.js";
 import { deriveBankId, extractUserFromIssue } from "./bank.js";
 
 interface PluginConfig {
@@ -84,6 +86,21 @@ function isAgentEnabled(config: PluginConfig, agentId: string | undefined | null
   const allowlist = config.enabledAgentIds;
   if (!allowlist || allowlist.length === 0) return true;
   return !!agentId && allowlist.includes(agentId);
+}
+
+async function toolBankId(ctx: PluginContext, config: PluginConfig, runCtx: ToolRunContext) {
+  // Read userId cached by agent.run.started for consistent bank derivation
+  let userId: string | undefined;
+  if (config.bankGranularity?.includes("user")) {
+    const cachedUserId = await ctx.state.get({
+      scopeKind: "run",
+      scopeId: runCtx.runId,
+      stateKey: "user-id",
+    });
+    if (cachedUserId && typeof cachedUserId === "string") userId = cachedUserId;
+  }
+
+  return deriveBankId({ companyId: runCtx.companyId, agentId: runCtx.agentId, userId }, config);
 }
 
 const plugin = definePlugin({
@@ -304,21 +321,7 @@ const plugin = definePlugin({
           return { content: DISABLED_FOR_AGENT };
         }
 
-        // Read userId cached by agent.run.started for consistent bank derivation
-        let userId: string | undefined;
-        if (config.bankGranularity?.includes("user")) {
-          const cachedUserId = await ctx.state.get({
-            scopeKind: "run",
-            scopeId: runCtx.runId,
-            stateKey: "user-id",
-          });
-          if (cachedUserId && typeof cachedUserId === "string") userId = cachedUserId;
-        }
-
-        const bankId = deriveBankId(
-          { companyId: runCtx.companyId, agentId: runCtx.agentId, userId },
-          config
-        );
+        const bankId = await toolBankId(ctx, config, runCtx);
 
         // Reuse the run-start recall only when the agent asks the same query;
         // any other query must hit Hindsight, otherwise mid-run lookups would
@@ -360,6 +363,43 @@ const plugin = definePlugin({
     );
 
     // ---------------------------------------------------------------------------
+    // Tool: hindsight_reflect
+    // ---------------------------------------------------------------------------
+    ctx.tools.register(
+      "hindsight_reflect",
+      reflectTool,
+      async (params: unknown, runCtx: ToolRunContext) => {
+        const query = (params as { query?: unknown } | null)?.query;
+        if (typeof query !== "string" || !query.trim()) {
+          return { content: "Memory reflection requires a nonblank query." };
+        }
+
+        try {
+          const config = await getConfig(ctx);
+          if (!isAgentEnabled(config, runCtx.agentId)) {
+            return { content: DISABLED_FOR_AGENT };
+          }
+
+          const bankId = await toolBankId(ctx, config, runCtx);
+          const apiKey = await resolveApiKey(ctx, config, runCtx.companyId);
+          const client = new HindsightClient(
+            config.hindsightApiUrl,
+            apiKey,
+            config.requestTimeoutMs
+          );
+          const response = await client.reflect(bankId, query.trim());
+          return { content: response?.text?.trim() || "Hindsight returned no reflection." };
+        } catch {
+          // Client errors may include sensitive response bodies.
+          return {
+            content:
+              "Memory reflection failed. Check the Hindsight connection and plugin settings.",
+          };
+        }
+      }
+    );
+
+    // ---------------------------------------------------------------------------
     // Tool: hindsight_retain
     // ---------------------------------------------------------------------------
     ctx.tools.register(
@@ -389,21 +429,7 @@ const plugin = definePlugin({
           return { content: DISABLED_FOR_AGENT };
         }
 
-        // Read userId cached by agent.run.started for consistent bank derivation
-        let userId: string | undefined;
-        if (config.bankGranularity?.includes("user")) {
-          const cached = await ctx.state.get({
-            scopeKind: "run",
-            scopeId: runCtx.runId,
-            stateKey: "user-id",
-          });
-          if (cached && typeof cached === "string") userId = cached;
-        }
-
-        const bankId = deriveBankId(
-          { companyId: runCtx.companyId, agentId: runCtx.agentId, userId },
-          config
-        );
+        const bankId = await toolBankId(ctx, config, runCtx);
 
         try {
           const apiKey = await resolveApiKey(ctx, config, runCtx.companyId);

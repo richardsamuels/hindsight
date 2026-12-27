@@ -10,7 +10,7 @@ Whether that memory also persists across companies is a configuration choice, no
 
 - **Before each run** — fetches the run's issue and recalls relevant memories on its title + description, caches them for the agent
 - **After each comment** — retains the full comment body to Hindsight (durable record of both user and agent output)
-- **Agent tools** — `hindsight_recall` and `hindsight_retain` tools for agents to query and store memory mid-run
+- **Agent tools** — agents can recall, reflect on, and retain memories mid-run
 
 ## Installation
 
@@ -46,7 +46,7 @@ hindsight-api
 | `recallBudget`       | `mid`                      | `low` = fastest, `mid` = balanced, `high` = most thorough                                                                                                              |
 | `requestTimeoutMs`   | `15000`                    | Timeout for each request to Hindsight. Raise it for self-hosted instances where recall on long issue descriptions is slower                                            |
 | `autoRetain`         | `true`                     | Automatically retain the full body of every issue comment. Set `false` to turn comment retention off                                                                   |
-| `enabledAgentIds`    | —                          | Restrict recall/retain to these agent IDs only. Leave empty to enable for all agents (default)                                                                         |
+| `enabledAgentIds`    | —                          | Restrict memory access to these agent IDs only. Leave empty to enable for all agents (default)                                                                         |
 
 ## Bank ID Format
 
@@ -64,6 +64,10 @@ Agents can call these tools directly during a run:
 
 **`hindsight_recall(query)`** — search memory for relevant context. Called automatically at run start; agents can also call it mid-run for targeted queries. The run-start result is reused only when the agent asks the same query; any other query triggers a live recall.
 
+**`hindsight_reflect(query)`** — ask a nonblank question when you need a conclusion across memories. Use `hindsight_recall` to inspect individual matches. Reflect runs only when called and always queries the same configured bank as recall, even if recall has a cached result.
+
+For example, `hindsight_reflect({"query": "Why did we stagger backups?"})` might return “Simultaneous backups slowed writes, so we split them into two windows.”
+
 **`hindsight_retain(content)`** — store a fact or decision immediately, without waiting for run end.
 
 ## How It Works
@@ -75,6 +79,7 @@ agent.run.started
 
 agent running…
   ├─ hindsight_recall(query) → cached context if query matches run start, otherwise live recall
+  ├─ hindsight_reflect(query) → synthesizes an answer on demand
   └─ hindsight_retain(content) → stores immediately
 
 issue.comment.created

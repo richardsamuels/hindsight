@@ -1025,3 +1025,102 @@ describe("hindsightApiKeyRef", () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 });
+
+describe("hindsight_reflect tool", () => {
+  const run = { agentId: "ag-1", runId: "run-1", companyId: "co-1", projectId: "proj-1" };
+  const query = "Why did we stagger backups?";
+  const secret = { type: "secret_ref", secretId: "sec-1" };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("advertises a required question and calls native Reflect with the run's bank and secret", async () => {
+    expect(
+      manifest.tools?.find((tool) => tool.name === "hindsight_reflect")?.parametersSchema
+    ).toMatchObject({
+      required: ["query"],
+      additionalProperties: false,
+      properties: { query: { type: "string", pattern: "\\S" } },
+    });
+    const text = "Simultaneous backups slowed writes, so we split them into two windows.";
+    const request = mockFetch([{ url: /\/reflect$/, body: { text } }]);
+    vi.stubGlobal("fetch", request);
+    const harness = buildHarness({
+      ...DEFAULT_CONFIG,
+      enabledAgentIds: [run.agentId],
+      bankGranularity: ["company", "agent", "user"],
+      hindsightApiKeyRef: secret,
+    });
+    const resolve = vi.spyOn(harness.ctx.secrets, "resolve").mockResolvedValue("test-key");
+    await setupPlugin(harness);
+    const scope = { scopeKind: "run" as const, scopeId: run.runId };
+    await harness.ctx.state.set({ ...scope, stateKey: "user-id" }, "a@example.org");
+    await harness.ctx.state.set({ ...scope, stateKey: "recalled-query" }, query);
+    await harness.ctx.state.set({ ...scope, stateKey: "recalled-memories" }, "cached fact");
+    expect(request).not.toHaveBeenCalled();
+    const result = await harness.executeTool("hindsight_reflect", { query }, run);
+    expect(result).toMatchObject({ content: text });
+    expect(resolve).toHaveBeenCalledWith(secret, {
+      companyId: run.companyId,
+      configPath: "hindsightApiKeyRef",
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(
+      "http://localhost:8888/v1/default/banks/paperclip%3A%3Aco-1%3A%3Aag-1%3A%3Auser%3A%3Aa%40example.org/reflect",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ query }),
+        headers: expect.objectContaining({ Authorization: "Bearer test-key" }),
+      })
+    );
+  });
+
+  it.each([{}, { query: "" }, { query: "  \n" }, { query: 42 }])(
+    "rejects invalid input %j before fetching",
+    async (params) => {
+      vi.stubGlobal("fetch", vi.fn());
+      const harness = buildHarness();
+      await setupPlugin(harness);
+      expect(await harness.executeTool("hindsight_reflect", params, run)).toMatchObject({
+        content: expect.stringContaining("nonblank query"),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it("blocks excluded agents before resolving credentials", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const harness = buildHarness({
+      ...DEFAULT_CONFIG,
+      enabledAgentIds: ["other"],
+      hindsightApiKeyRef: secret,
+    });
+    const resolve = vi.spyOn(harness.ctx.secrets, "resolve");
+    await setupPlugin(harness);
+    expect(await harness.executeTool("hindsight_reflect", { query }, run)).toMatchObject({
+      content: expect.stringContaining("not enabled"),
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses the configured static bank and reports empty answers", async () => {
+    vi.stubGlobal("fetch", mockFetch([{ url: "/banks/team%2Fone/reflect", body: { text: "  " } }]));
+    const harness = buildHarness({ ...DEFAULT_CONFIG, dynamicBankId: false, bankId: "team/one" });
+    await setupPlugin(harness);
+    expect(await harness.executeTool("hindsight_reflect", { query }, run)).toMatchObject({
+      content: "Hindsight returned no reflection.",
+    });
+  });
+
+  it("keeps server error details out of tool output", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockFetch([{ url: /reflect$/, status: 503, body: { error: "Bearer test-key" } }])
+    );
+    const harness = buildHarness();
+    await setupPlugin(harness);
+    const result = await harness.executeTool("hindsight_reflect", { query }, run);
+    expect(result).toMatchObject({ content: expect.stringContaining("reflection failed") });
+    expect(JSON.stringify(result)).not.toContain("test-key");
+  });
+});

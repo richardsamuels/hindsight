@@ -85,6 +85,11 @@ export class HindsightClient {
     });
   }
 
+  async reflect(bankId: string, query: string): Promise<{ text: string }> {
+    const path = `/v1/default/banks/${encodeURIComponent(bankId)}/reflect`;
+    return this.request("POST", path, { query });
+  }
+
   async retain(
     bankId: string,
     content: string,

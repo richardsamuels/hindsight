@@ -45,6 +45,7 @@ agent.run.started
 
 agent running…
   ├─ hindsight_recall(query) → cached context if query matches run start, otherwise live recall
+  ├─ hindsight_reflect(query) → synthesizes an answer on demand
   └─ hindsight_retain(content) → stores immediately
 
 issue.comment.created
@@ -87,6 +88,10 @@ paperclip::{companyId}::{agentId}::user::{userId}  ← user granularity (per-use
 Agents can call these tools directly during a run:
 
 **`hindsight_recall(query)`** — search memory for relevant context. Called automatically at run start; agents can also call it mid-run for targeted queries. The run-start result is reused only when the agent asks the same query; any other query triggers a live recall.
+
+**`hindsight_reflect(query)`** — ask a nonblank question when you need a conclusion across memories. Use `hindsight_recall` to inspect individual matches. Reflect runs only when called and always queries the same configured bank as recall, even if recall has a cached result.
+
+For example, `hindsight_reflect({"query": "Why did we stagger backups?"})` might return “Simultaneous backups slowed writes, so we split them into two windows.”
 
 **`hindsight_retain(content)`** — store a fact or decision immediately, without waiting for run end.
 
