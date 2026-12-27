@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk";
+import { pluginManifestV1Schema } from "@paperclipai/shared";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, HindsightClient } from "../src/client.js";
@@ -495,9 +496,11 @@ describe("hindsight_recall tool", () => {
     );
 
     const callsBefore = (vi.mocked(fetch) as ReturnType<typeof vi.fn>).mock.calls.length;
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "Update UI" },
+      {},
       { agentId: "ag-1", runId: "run-1", companyId: "co-1", projectId: "proj-1" }
     );
 
@@ -530,9 +533,11 @@ describe("hindsight_recall tool", () => {
     ]);
     vi.stubGlobal("fetch", liveFetch);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "hosting decision" },
+      {},
       { agentId: "ag-1", runId: "run-1", companyId: "co-1", projectId: "proj-1" }
     );
 
@@ -551,9 +556,11 @@ describe("hindsight_recall tool", () => {
     const harness = buildHarness();
     await setupPlugin(harness);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "specialization" },
+      {},
       { agentId: "ag-1", runId: "run-2", companyId: "co-1", projectId: "proj-1" }
     );
 
@@ -575,9 +582,11 @@ describe("hindsight_recall tool", () => {
     const harness = buildHarness({ ...DEFAULT_CONFIG, requestTimeoutMs: 50 });
     await setupPlugin(harness);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "anything" },
+      {},
       { agentId: "ag-1", runId: "run-3", companyId: "co-1", projectId: "proj-1" }
     );
 
@@ -628,9 +637,11 @@ describe("hindsight_retain tool", () => {
     const harness = buildHarness();
     await setupPlugin(harness);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_retain",
       { content: "Decision: use Postgres not MySQL" },
+      {},
       { agentId: "ag-1", runId: "run-1", companyId: "co-1", projectId: "proj-1" }
     );
 
@@ -799,9 +810,11 @@ describe("enabledAgentIds", () => {
     });
     await setupPlugin(harness);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "anything" },
+      {},
       {
         agentId: "ag-2",
         runId: "run-tool-1",
@@ -820,9 +833,11 @@ describe("enabledAgentIds", () => {
     });
     await setupPlugin(harness);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_retain",
       { content: "a secret" },
+      {},
       {
         agentId: "ag-2",
         runId: "run-tool-2",
@@ -842,9 +857,11 @@ describe("enabledAgentIds", () => {
     });
     await setupPlugin(harness);
 
-    await harness.executeTool(
+    await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "anything" },
+      {},
       {
         agentId: "ag-1",
         runId: "run-tool-3",
@@ -865,9 +882,11 @@ describe("enabledAgentIds", () => {
     });
     await setupPlugin(harness);
 
-    await harness.executeTool(
+    await harness.executeConnectorTool(
+      "memory",
       "hindsight_retain",
       { content: "a decision" },
+      {},
       {
         agentId: "ag-1",
         runId: "run-tool-4",
@@ -883,9 +902,11 @@ describe("enabledAgentIds", () => {
     const harness = buildHarness(DEFAULT_CONFIG);
     await setupPlugin(harness);
 
-    const result = await harness.executeTool(
+    const result = await harness.executeConnectorTool(
+      "memory",
       "hindsight_recall",
       { query: "anything" },
+      {},
       {
         agentId: "ag-whoever",
         runId: "run-tool-5",
@@ -1031,16 +1052,64 @@ describe("hindsight_reflect tool", () => {
   const query = "Why did we stagger backups?";
   const secret = { type: "secret_ref", secretId: "sec-1" };
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
-  it("advertises a required question and calls native Reflect with the run's bank and secret", async () => {
-    expect(
-      manifest.tools?.find((tool) => tool.name === "hindsight_reflect")?.parametersSchema
-    ).toMatchObject({
-      required: ["query"],
-      additionalProperties: false,
-      properties: { query: { type: "string", pattern: "\\S" } },
+  it("exposes reflection only through its own 60-second connector", async () => {
+    const parsed = pluginManifestV1Schema.parse(manifest);
+    expect(parsed.tools ?? []).toEqual([]);
+    const method = (slug: string) => parsed.apps?.find((app) => app.slug === slug)?.methods[0];
+    expect(method("memory")).toMatchObject({
+      transport: "plugin",
+      timeoutMs: 10_000,
+      tools: { kind: "static", list: [
+        { name: "hindsight_recall", risk: "read" },
+        { name: "hindsight_retain", risk: "write" },
+      ] },
     });
+    expect(method("reflection")).toMatchObject({
+      transport: "plugin",
+      timeoutMs: 60_000,
+      tools: { kind: "static", list: [{
+        name: "hindsight_reflect",
+        risk: "read",
+        parametersSchema: {
+          required: ["query"],
+          additionalProperties: false,
+          properties: { query: { type: "string", pattern: "\\S" } },
+        },
+      }] },
+    });
+    const harness = buildHarness();
+    await setupPlugin(harness);
+    await expect(harness.executeConnectorTool("memory", "hindsight_reflect", { query }))
+      .rejects.toThrow("No connector tool handler");
+  });
+
+  it.each([
+    [20_000, "synthesized"],
+    [58_000, "Memory reflection timed out"],
+  ] as const)("handles a %i ms reflection independently of the recall timeout", async (delay, expected) => {
+    const harness = buildHarness({ ...DEFAULT_CONFIG, requestTimeoutMs: 15_000 });
+    await setupPlugin(harness);
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json({ text: "synthesized" })), delay);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      })
+    );
+    const result = harness.executeConnectorTool("reflection", "hindsight_reflect", { query }, {}, run);
+    await vi.advanceTimersByTimeAsync(Math.min(delay, 55_000));
+    expect(await result).toMatchObject({ content: expect.stringContaining(expected) });
+  });
+
+  it("calls native Reflect with the run's bank and secret", async () => {
     const text = "Simultaneous backups slowed writes, so we split them into two windows.";
     const request = mockFetch([{ url: /\/reflect$/, body: { text } }]);
     vi.stubGlobal("fetch", request);
@@ -1057,7 +1126,7 @@ describe("hindsight_reflect tool", () => {
     await harness.ctx.state.set({ ...scope, stateKey: "recalled-query" }, query);
     await harness.ctx.state.set({ ...scope, stateKey: "recalled-memories" }, "cached fact");
     expect(request).not.toHaveBeenCalled();
-    const result = await harness.executeTool("hindsight_reflect", { query }, run);
+    const result = await harness.executeConnectorTool("reflection", "hindsight_reflect", { query }, {}, run);
     expect(result).toMatchObject({ content: text });
     expect(resolve).toHaveBeenCalledWith(secret, {
       companyId: run.companyId,
@@ -1080,7 +1149,7 @@ describe("hindsight_reflect tool", () => {
       vi.stubGlobal("fetch", vi.fn());
       const harness = buildHarness();
       await setupPlugin(harness);
-      expect(await harness.executeTool("hindsight_reflect", params, run)).toMatchObject({
+      expect(await harness.executeConnectorTool("reflection", "hindsight_reflect", params, {}, run)).toMatchObject({
         content: expect.stringContaining("nonblank query"),
       });
       expect(fetch).not.toHaveBeenCalled();
@@ -1096,7 +1165,7 @@ describe("hindsight_reflect tool", () => {
     });
     const resolve = vi.spyOn(harness.ctx.secrets, "resolve");
     await setupPlugin(harness);
-    expect(await harness.executeTool("hindsight_reflect", { query }, run)).toMatchObject({
+    expect(await harness.executeConnectorTool("reflection", "hindsight_reflect", { query }, {}, run)).toMatchObject({
       content: expect.stringContaining("not enabled"),
     });
     expect(resolve).not.toHaveBeenCalled();
@@ -1107,7 +1176,7 @@ describe("hindsight_reflect tool", () => {
     vi.stubGlobal("fetch", mockFetch([{ url: "/banks/team%2Fone/reflect", body: { text: "  " } }]));
     const harness = buildHarness({ ...DEFAULT_CONFIG, dynamicBankId: false, bankId: "team/one" });
     await setupPlugin(harness);
-    expect(await harness.executeTool("hindsight_reflect", { query }, run)).toMatchObject({
+    expect(await harness.executeConnectorTool("reflection", "hindsight_reflect", { query }, {}, run)).toMatchObject({
       content: "Hindsight returned no reflection.",
     });
   });
@@ -1119,7 +1188,7 @@ describe("hindsight_reflect tool", () => {
     );
     const harness = buildHarness();
     await setupPlugin(harness);
-    const result = await harness.executeTool("hindsight_reflect", { query }, run);
+    const result = await harness.executeConnectorTool("reflection", "hindsight_reflect", { query }, {}, run);
     expect(result).toMatchObject({ content: expect.stringContaining("reflection failed") });
     expect(JSON.stringify(result)).not.toContain("test-key");
   });

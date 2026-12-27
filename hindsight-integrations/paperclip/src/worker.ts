@@ -21,7 +21,7 @@
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import type { EnvSecretRefBinding, PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { HindsightClient, formatMemories } from "./client.js";
-import { reflectTool } from "./manifest.js";
+import { MEMORY_APP, REFLECT_APP, REFLECT_TIMEOUT_MS } from "./manifest.js";
 import { deriveBankId, extractUserFromIssue } from "./bank.js";
 
 interface PluginConfig {
@@ -297,26 +297,14 @@ const plugin = definePlugin({
     // ---------------------------------------------------------------------------
     // Tool: hindsight_recall
     // ---------------------------------------------------------------------------
-    ctx.tools.register(
+    ctx.connectors.register(
+      MEMORY_APP,
       "hindsight_recall",
-      {
-        displayName: "Recall from Memory",
-        description: "Search Hindsight long-term memory for context relevant to a query.",
-        parametersSchema: {
-          type: "object",
-          required: ["query"],
-          properties: {
-            query: { type: "string", description: "What to search for" },
-          },
-        },
-      },
       async (params: unknown, runCtx: ToolRunContext) => {
         const { query } = params as { query: string };
         const config = await getConfig(ctx);
 
-        // The allowlist has to be enforced here too, not just in the event
-        // handlers: the tools are registered for every agent, so without this
-        // an agent left out of enabledAgentIds could still read its bank.
+        // Company-wide connector grants still respect the plugin allowlist.
         if (!isAgentEnabled(config, runCtx.agentId)) {
           return { content: DISABLED_FOR_AGENT };
         }
@@ -365,9 +353,9 @@ const plugin = definePlugin({
     // ---------------------------------------------------------------------------
     // Tool: hindsight_reflect
     // ---------------------------------------------------------------------------
-    ctx.tools.register(
+    ctx.connectors.register(
+      REFLECT_APP,
       "hindsight_reflect",
-      reflectTool,
       async (params: unknown, runCtx: ToolRunContext) => {
         const query = (params as { query?: unknown } | null)?.query;
         if (typeof query !== "string" || !query.trim()) {
@@ -385,11 +373,15 @@ const plugin = definePlugin({
           const client = new HindsightClient(
             config.hindsightApiUrl,
             apiKey,
-            config.requestTimeoutMs
+            // Leave time for Paperclip to deliver the result before its gateway deadline.
+            REFLECT_TIMEOUT_MS - 5_000
           );
           const response = await client.reflect(bankId, query.trim());
           return { content: response?.text?.trim() || "Hindsight returned no reflection." };
-        } catch {
+        } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            return { content: "Memory reflection timed out after 55 seconds." };
+          }
           // Client errors may include sensitive response bodies.
           return {
             content:
@@ -402,23 +394,9 @@ const plugin = definePlugin({
     // ---------------------------------------------------------------------------
     // Tool: hindsight_retain
     // ---------------------------------------------------------------------------
-    ctx.tools.register(
+    ctx.connectors.register(
+      MEMORY_APP,
       "hindsight_retain",
-      {
-        displayName: "Save to Memory",
-        description:
-          "Store important facts, decisions, or outcomes in Hindsight long-term memory for future runs.",
-        parametersSchema: {
-          type: "object",
-          required: ["content"],
-          properties: {
-            content: {
-              type: "string",
-              description: "The content to store in memory",
-            },
-          },
-        },
-      },
       async (params: unknown, runCtx: ToolRunContext) => {
         const { content } = params as { content: string };
         const config = await getConfig(ctx);

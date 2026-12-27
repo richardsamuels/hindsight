@@ -18,11 +18,22 @@ Install the `@vectorize-io/hindsight-paperclip` plugin once. Every agent in your
 pnpm paperclipai plugin install @vectorize-io/hindsight-paperclip
 ```
 
-Then configure in **Settings → Plugins → Hindsight Memory**.
+Configure the endpoint and bank under **Settings → Plugins → Hindsight Memory**.
+Approve the `connectors.provide` capability. Connect and assign each app separately.
+
+- **Hindsight Memory** grants recall and retain with a 10-second gateway timeout.
+- **Hindsight Reflection** grants only `hindsight_reflect`. Paperclip allows 60 seconds.
+  The worker stops waiting after 55 seconds so it can report a timeout to the agent.
+
+When upgrading from 0.4.x, recreate the assignments on these connectors.
+The old implicit tool connection does not grant access to either one.
+For example, give the team Memory and assign Reflection only to the lead.
+Both use the plugin's bank settings, API key and `enabledAgentIds` allowlist.
+Automatic recall and comment retention still use the plugin settings independently.
 
 ## Prerequisites
 
-Requires Paperclip **2026.720.0 or newer**. Upgrading from an older plugin version? Open the plugin settings and pick the API key secret again: older versions saved the secret's name, and Paperclip now accepts only a reference chosen with the secret picker.
+Requires Paperclip **2026.1221.0 or newer**. Upgrading from an older plugin version? Open the plugin settings and pick the API key secret again: older versions saved the secret's name, and Paperclip now accepts only a reference chosen with the secret picker.
 
 :::tip Hindsight Cloud (recommended)
 [Sign up free](https://ui.hindsight.ai) — no infrastructure to run. Skip straight to Configuration below.
@@ -70,7 +81,7 @@ Memory is keyed to `companyId` + `agentId` — never to the run ID — so it acc
 | `bankId` | — | Static bank ID used when `dynamicBankId` is `false`. All agents sharing this value read/write the same memory bank |
 | `bankGranularity` | `["company", "agent"]` | Memory isolation when `dynamicBankId` is `true`: per company+agent, per company, or per agent. Add `"user"` for per-user memory isolation (useful for GDPR compliance) |
 | `recallBudget` | `mid` | `low` = fastest, `mid` = balanced, `high` = most thorough |
-| `requestTimeoutMs` | `15000` | Timeout for each request to Hindsight. Raise it for self-hosted instances where recall on long issue descriptions is slower |
+| `requestTimeoutMs` | `15000` | HTTP timeout for recall and retain. Reflection has a separate 55-second limit. |
 | `autoRetain` | `true` | Automatically retain run output after every run |
 
 ## Bank ID Format

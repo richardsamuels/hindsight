@@ -1,23 +1,13 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 
-export const reflectTool = {
-  displayName: "Reflect on Memory",
-  description:
-    "Ask Hindsight to synthesize an answer across memories. Use hindsight_recall for individual facts.",
-  parametersSchema: {
-    type: "object",
-    required: ["query"],
-    additionalProperties: false,
-    properties: {
-      query: { type: "string", pattern: "\\S", description: "Question to answer from memory" },
-    },
-  },
-};
+export const MEMORY_APP = "memory";
+export const REFLECT_APP = "reflection";
+export const REFLECT_TIMEOUT_MS = 60_000;
 
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip-plugin-hindsight",
   apiVersion: 1,
-  version: "0.4.2",
+  version: "0.5.0",
   displayName: "Hindsight Memory",
   author: "Vectorize <support@vectorize.io>",
   description:
@@ -25,7 +15,7 @@ const manifest: PaperclipPluginManifestV1 = {
   categories: ["automation"],
   capabilities: [
     "events.subscribe",
-    "agent.tools.register",
+    "connectors.provide",
     "plugin.state.read",
     "plugin.state.write",
     "http.outbound",
@@ -102,7 +92,7 @@ const manifest: PaperclipPluginManifestV1 = {
         type: "number",
         title: "Request Timeout (ms)",
         description:
-          "Timeout for each request to Hindsight. Raise it for self-hosted instances where recall on long issue descriptions takes longer than the default.",
+          "Timeout for recall and retain requests. Reflection has a separate 55-second deadline. Raise it for self-hosted instances where recall on long issue descriptions takes longer than the default.",
         minimum: 1000,
         default: 15000,
       },
@@ -122,39 +112,103 @@ const manifest: PaperclipPluginManifestV1 = {
       },
     },
   },
-  tools: [
+  apps: [
     {
-      name: "hindsight_recall",
-      displayName: "Recall from Memory",
-      description:
-        "Search Hindsight long-term memory for context relevant to a query. Use this before starting a task to surface relevant past decisions, preferences, and knowledge.",
-      parametersSchema: {
-        type: "object",
-        required: ["query"],
-        properties: {
-          query: {
-            type: "string",
-            description: "What to search for in memory",
-          },
+      schemaVersion: 1,
+      slug: MEMORY_APP,
+      name: "Hindsight Memory",
+      description: "Search and save memories.",
+      categories: ["ai"],
+      branding: { logoUrl: "/brands/apps/api-key-generic.svg" },
+      urlPatterns: [],
+      methods: [{
+        key: "default",
+        transport: "plugin",
+        auth: "none",
+        ownershipModes: ["customer"],
+        whenToUse: "Search and save memories.",
+        guidanceMd: "Uses the bank and credentials configured in the Hindsight Memory plugin.",
+        riskTier: "S2",
+        timeoutMs: 10_000,
+        tools: {
+          kind: "static",
+          list: [
+            {
+              name: "hindsight_recall",
+              risk: "read",
+              displayName: "Recall from Memory",
+              description:
+                "Search Hindsight long-term memory for context relevant to a query. Use this before starting a task to surface relevant past decisions, preferences, and knowledge.",
+              parametersSchema: {
+                type: "object",
+                required: ["query"],
+                properties: {
+                  query: {
+                    type: "string",
+                    description: "What to search for in memory",
+                  },
+                },
+              },
+            },
+            {
+              name: "hindsight_retain",
+              risk: "write",
+              displayName: "Save to Memory",
+              description:
+                "Store important facts, decisions, or outcomes in Hindsight long-term memory for future runs.",
+              parametersSchema: {
+                type: "object",
+                required: ["content"],
+                properties: {
+                  content: {
+                    type: "string",
+                    description: "The content to store in memory",
+                  },
+                },
+              },
+            },
+          ],
         },
-      },
+      }],
     },
-    { name: "hindsight_reflect", ...reflectTool },
     {
-      name: "hindsight_retain",
-      displayName: "Save to Memory",
-      description:
-        "Store important facts, decisions, or outcomes in Hindsight long-term memory for future runs.",
-      parametersSchema: {
-        type: "object",
-        required: ["content"],
-        properties: {
-          content: {
-            type: "string",
-            description: "The content to store in memory",
-          },
+      schemaVersion: 1,
+      slug: REFLECT_APP,
+      name: "Hindsight Reflection",
+      description: "Synthesize an answer across memories.",
+      categories: ["ai"],
+      branding: { logoUrl: "/brands/apps/api-key-generic.svg" },
+      urlPatterns: [],
+      methods: [{
+        key: "default",
+        transport: "plugin",
+        auth: "none",
+        ownershipModes: ["customer"],
+        whenToUse: "Synthesize an answer across memories.",
+        guidanceMd: "Uses the bank and credentials configured in the Hindsight Memory plugin.",
+        riskTier: "S1",
+        timeoutMs: REFLECT_TIMEOUT_MS,
+        tools: {
+          kind: "static",
+          list: [
+            {
+              name: "hindsight_reflect",
+              risk: "read",
+              displayName: "Reflect on Memory",
+              description:
+                "Ask Hindsight to synthesize an answer across memories. Use hindsight_recall for individual facts.",
+              parametersSchema: {
+                type: "object",
+                required: ["query"],
+                additionalProperties: false,
+                properties: {
+                  query: { type: "string", pattern: "\\S", description: "Question to answer from memory" },
+                },
+              },
+            },
+          ],
         },
-      },
+      }],
     },
   ],
 };
