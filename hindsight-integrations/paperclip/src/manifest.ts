@@ -4,10 +4,15 @@ export const MEMORY_APP = "memory";
 export const REFLECT_APP = "reflection";
 export const REFLECT_TIMEOUT_MS = 60_000;
 
+const repository = {
+  type: "string",
+  description: "Strict GitHub owner/repo filter. Use shared for untagged notes. Defaults to the run repository, or the entire bank for unassigned runs.",
+};
+
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip-plugin-hindsight",
   apiVersion: 1,
-  version: "0.8.0",
+  version: "0.9.0",
   displayName: "Hindsight Memory",
   author: "Vectorize <support@vectorize.io>",
   description:
@@ -22,6 +27,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "secrets.read-ref",
     "agents.read",
     "issues.read",
+    "project.workspaces.read",
     "issue.comments.read",
   ],
   entrypoints: {
@@ -156,6 +162,7 @@ const manifest: PaperclipPluginManifestV1 = {
                 type: "object",
                 required: ["query"],
                 properties: {
+                  repository,
                   query: {
                     type: "string",
                     description: "What to search for in memory",
@@ -172,7 +179,7 @@ const manifest: PaperclipPluginManifestV1 = {
                 type: "object",
                 additionalProperties: false,
                 required: ["query"],
-                properties: { query: { type: "string", pattern: "\\S" } },
+                properties: { repository, query: { type: "string", pattern: "\\S" } },
               },
             },
             {
@@ -184,7 +191,7 @@ const manifest: PaperclipPluginManifestV1 = {
                 type: "object",
                 additionalProperties: false,
                 required: ["pageId"],
-                properties: { pageId: { type: "string", pattern: "^kp-[a-zA-Z0-9_-]+$" } },
+                properties: { repository, pageId: { type: "string", pattern: "^kp-[a-zA-Z0-9_-]+$" } },
               },
             },
             {
@@ -240,6 +247,7 @@ const manifest: PaperclipPluginManifestV1 = {
                 additionalProperties: false,
                 properties: {
                   reflectionId: { type: "string", minLength: 1, description: "Pending reflection in this run" },
+                  repository,
                   query: { type: "string", pattern: "\\S", description: "Question to answer from memory" },
                 },
               },

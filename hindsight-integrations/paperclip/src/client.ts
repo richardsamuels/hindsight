@@ -4,6 +4,7 @@
  * Uses native fetch (Node 20+). No external dependencies.
  */
 
+import { attribution, filter } from "./repository.js";
 import { createRequire } from "node:module";
 
 function loadPackageVersion(): string {
@@ -76,18 +77,22 @@ export class HindsightClient {
     }
   }
 
-  async recall(bankId: string, query: string, budget = "mid"): Promise<RecallResponse> {
+  async recall(bankId: string, query: string, budget = "mid", repo?: string): Promise<RecallResponse> {
     const path = `/v1/default/banks/${encodeURIComponent(bankId)}/memories/recall`;
     return this.request<RecallResponse>("POST", path, {
       query,
       budget,
       max_tokens: 1024,
+      ...filter(repo),
     });
   }
 
-  async searchPages(bankId: string, query: string) {
+  async searchPages(bankId: string, query: string, repo?: string) {
     const path = `/v1/default/banks/${encodeURIComponent(bankId)}/pages/search`;
     const params = new URLSearchParams({ q: query });
+    const scope = filter(repo);
+    if (scope.tags_match) params.set("tags_match", scope.tags_match);
+    for (const tag of scope.tags ?? []) params.append("tags", tag);
     return this.request<{ results: Array<{ id: string; name: string; snippet?: string }> }>(
       "GET", `${path}?${params}`
     );
@@ -95,19 +100,21 @@ export class HindsightClient {
 
   async readPage(bankId: string, pageId: string) {
     const path = `/v1/default/banks/${encodeURIComponent(bankId)}/pages/${encodeURIComponent(pageId)}`;
-    return this.request<{ name: string; body: string | null }>("GET", path);
+    return this.request<{ name: string; body: string | null; tags?: string[] }>("GET", path);
   }
 
-  async reflect(bankId: string, query: string): Promise<{ text: string }> {
+  async reflect(bankId: string, query: string, repo?: string): Promise<{ text: string }> {
     const path = `/v1/default/banks/${encodeURIComponent(bankId)}/reflect`;
-    return this.request("POST", path, { query });
+    return this.request("POST", path, { query, ...filter(repo) });
   }
 
   async retain(
     bankId: string,
     content: string,
     documentId?: string,
-    metadata?: Record<string, string>
+    metadata?: Record<string, string>,
+    repo?: string,
+    source = "note"
   ): Promise<void> {
     const path = `/v1/default/banks/${encodeURIComponent(bankId)}/memories`;
     const item: Record<string, unknown> = {
@@ -115,6 +122,7 @@ export class HindsightClient {
       context: "paperclip",
     };
     if (documentId) item["document_id"] = documentId;
+    if (repo && metadata) Object.assign(item, attribution(repo, source, metadata));
     if (metadata) item["metadata"] = metadata;
     await this.request("POST", path, { items: [item], async: true });
   }

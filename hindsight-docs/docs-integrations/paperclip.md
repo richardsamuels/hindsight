@@ -70,6 +70,16 @@ agent.run.finished / agent.run.failed / agent.run.cancelled
   └─ optionally retain tool events for all enabled agents
 ```
 
+### Repository scope
+
+The plugin reads project workspaces with `project.workspaces.read`. A single GitHub repository supplies a lowercase `repo:owner/name` tag. Comments, explicit notes and tool histories also carry source and agent tags, plus an issue tag when available. Consolidation groups facts by repository alone, across agents and runs.
+
+A missing or ambiguous binding leaves records untagged. An explicit conflicting GitHub target in a tool call also leaves that run’s tool history untagged. Arbitrary shell scripts can change checkouts without exposing a target. Use one repository per issue and verify the destination before proposing changes.
+
+Recall, reflection and page tools default to the run’s repository when resolved. Pass `repository: "owner/name"` to select one explicitly or `repository: "shared"` for untagged context. Use only the reflection ID when polling. Without a repository, an unassigned review can search the whole bank. These filters organize evidence within a shared bank. They grant no access control.
+
+Scope each repository page with its single `repo:owner/name` tag. Existing documents need explicit attribution before they can contribute. Changing tags rebuilds affected observations.
+
 ### Optional raw tool history
 
 Turn on **Capture tool history** to include every current and future agent allowed by `enabledAgentIds`. When upgrading from 0.7, enable this switch explicitly. The previous per-agent list has no effect. Comment retention has a separate switch, `autoRetain`.

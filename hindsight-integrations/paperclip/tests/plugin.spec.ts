@@ -1398,3 +1398,82 @@ describe("raw tool history", () => {
     }
   );
 });
+
+describe("repository scopes", () => {
+  const run = { companyId: "co-1", projectId: "proj", runId: "run-1", agentId: "ag-1" };
+  const workspace = { id: "ws", repoUrl: "git@github.com:Team/LAD2.git" };
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("scopes a run, comments, saved notes and raw tools to one canonical repository", async () => {
+    const h = buildHarness({ ...DEFAULT_CONFIG, captureToolHistory: true });
+    await setupPlugin(h);
+    const issue = await seedIssue(h, { companyId: run.companyId, title: "Launch" });
+    vi.spyOn(h.ctx.issues, "get").mockResolvedValue({ ...issue, projectId: run.projectId, projectWorkspaceId: "ws" });
+    vi.spyOn(h.ctx.projects, "listWorkspaces").mockResolvedValue([workspace] as any);
+    const msg = await h.ctx.issues.createComment(issue.id, "Evidence", run.companyId, { authorAgentId: run.agentId });
+    const mock = mockFetch([
+      { url: "/recall", body: { results: [{ text: "cached result" }] } },
+      { url: /memories$/, body: {} },
+      { url: "afterSeq=0", body: [{ ...run, seq: 1, eventType: "tool.execution.completed", payload: { prpEvent: { payload: { exitCode: 1 } } } }] },
+      { url: "afterSeq=1", body: [] },
+    ]);
+    vi.stubGlobal("fetch", mock);
+    const event = { ...run, issueId: issue.id };
+    await h.emit("agent.run.started", event, run);
+    await h.emit("issue.comment.created", { commentId: msg.id, agentId: run.agentId }, { ...run, entityId: issue.id });
+    await h.executeConnectorTool("memory", "hindsight_retain", { content: "Save" }, {}, run);
+    await h.emit("agent.run.finished", event, run);
+    await h.executeConnectorTool("memory", "hindsight_recall", { query: "Launch", repository: "shared" }, {}, run);
+    const bodies = vi.mocked(fetch).mock.calls.flatMap(([, init]) => init?.body ? [JSON.parse(String(init.body))] : []);
+    expect(bodies[0]).toMatchObject({ tags: ["repo:team/lad2"], tags_match: "all_strict" });
+    expect(bodies.at(-1)).toMatchObject({ tags: [], tags_match: "exact" });
+    const items = bodies.flatMap(b => b.items ?? []);
+    expect(items).toHaveLength(3);
+    for (const item of items) {
+      expect(item.tags).toContain("repo:team/lad2");
+      expect(item.observation_scopes).toEqual([["repo:team/lad2"]]);
+    }
+  });
+
+  it("separates repository filters on reflection, page search and page reads", async () => {
+    const h = buildHarness();
+    await setupPlugin(h);
+    const mock = mockFetch([
+      { url: "/reflect", body: { text: "answer" } },
+      { url: "/pages/search", body: { results: [] } },
+      { url: "/pages/kp-other", body: { tags: ["repo:team/other"], body: "wrong project" } },
+    ]);
+    vi.stubGlobal("fetch", mock);
+    const params = { repository: "Team/LAD2", query: "Lessons" };
+    await h.executeConnectorTool("reflection", "hindsight_reflect", params, {}, run);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+      query: "Lessons", tags: ["repo:team/lad2"], tags_match: "all_strict",
+    });
+    await h.executeConnectorTool("memory", "hindsight_search_pages", params, {}, run);
+    expect(mock.mock.calls[1][0]).toContain("tags_match=all_strict&tags=repo%3Ateam%2Flad2");
+    const result = await h.executeConnectorTool("memory", "hindsight_read_page", {
+      repository: params.repository, pageId: "kp-other",
+    }, {}, run);
+    expect(result).toMatchObject({ content: expect.stringContaining("outside") });
+  });
+
+  it("keeps conflicting CLI and API targets out of repository history", async () => {
+    const { hasOtherTarget } = await import("../src/repository.js");
+    const shell = (name: string) => JSON.stringify({ eventType: "tool.execution.started", data: { name } });
+    const api = JSON.stringify({ eventType: "item.started", data: {
+      type: "tool_use", input: { owner: "team", repo: "other" },
+    } });
+    expect(hasOtherTarget([shell("git clone https://github.com/Team/LAD2.git")], "team/lad2")).toBe(false);
+    expect(hasOtherTarget([shell("gh pr view -R team/other")], "team/lad2")).toBe(true);
+    expect(hasOtherTarget([api], "team/lad2")).toBe(true);
+  });
+
+  it("does not infer a repository from a mixed or unrecognized workspace", async () => {
+    const h = buildHarness();
+    const { githubRepo, projectRepo } = await import("../src/repository.js");
+    expect(githubRepo("https://github.com/Team/LAD2.git/")).toBe("team/lad2");
+    expect(githubRepo("https://other.example/Team/LAD2.git")).toBeUndefined();
+    vi.spyOn(h.ctx.projects, "listWorkspaces").mockResolvedValue([workspace, { repoUrl: "https://github.com/team/other" }] as any);
+    expect(await projectRepo(h.ctx, run.companyId, run.projectId)).toBeUndefined();
+  });
+});

@@ -20,6 +20,7 @@
  */
 
 import { readToolHistory } from "./tool-history.js";
+import { hasOtherTarget, projectRepo, readScope, repoKey, runRepo } from "./repository.js";
 import { randomUUID } from "node:crypto";
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import type { EnvSecretRefBinding, PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
@@ -118,13 +119,14 @@ interface Reflection {
   id: string;
   scope: string;
   query: string;
+  repo?: string;
   result: Promise<string>;
   expiry?: ReturnType<typeof setTimeout>;
 }
 
-async function reflect(client: HindsightClient, bank: string, query: string): Promise<string> {
+async function reflect(client: HindsightClient, bank: string, query: string, repo?: string): Promise<string> {
   try {
-    const response = await client.reflect(bank, query);
+    const response = await client.reflect(bank, query, repo);
     return response?.text?.trim() || "Hindsight returned no reflection.";
   } catch (err) {
     // Settle even when the agent is between polls. Never return provider error bodies.
@@ -167,6 +169,8 @@ const plugin = definePlugin({
       }
       if (!issue) return;
 
+      const repo = await projectRepo(ctx, companyId, issue.projectId, issue);
+      await ctx.state.set(repoKey(runId), repo ?? "");
       const query = [issue.title, issue.description].filter(Boolean).join("\n");
       if (!query.trim()) return;
 
@@ -187,7 +191,7 @@ const plugin = definePlugin({
         const client = new HindsightClient(config.hindsightApiUrl, apiKey, config.requestTimeoutMs);
         const bankId = deriveBankId({ companyId, agentId, userId }, config);
 
-        const response = await client.recall(bankId, query, config.recallBudget ?? "mid");
+        const response = await client.recall(bankId, query, config.recallBudget ?? "mid", repo);
 
         const memories = formatMemories(response.results);
         if (memories) {
@@ -257,19 +261,10 @@ const plugin = definePlugin({
       // bank; user/system comments fall back to the issue's assignee.
       let bankAgentId: string | null = payloadAgentId;
       let userId: string | undefined;
-      let issueForAttribution;
-      if (!bankAgentId || config.bankGranularity?.includes("user")) {
-        try {
-          issueForAttribution = await ctx.issues.get(issueId, companyId);
-          if (!bankAgentId) {
-            bankAgentId = issueForAttribution?.assigneeAgentId ?? null;
-          }
-          if (config.bankGranularity?.includes("user") && issueForAttribution) {
-            userId = extractUserFromIssue(issueForAttribution);
-          }
-        } catch {
-          /* ignore — userId stays undefined, bankAgentId fallback already handled */
-        }
+      const issueForAttribution = await ctx.issues.get(issueId, companyId).catch(() => null);
+      bankAgentId ??= issueForAttribution?.assigneeAgentId ?? null;
+      if (config.bankGranularity?.includes("user") && issueForAttribution) {
+        userId = extractUserFromIssue(issueForAttribution);
       }
 
       if (!bankAgentId) {
@@ -292,12 +287,13 @@ const plugin = definePlugin({
         const apiKey = await resolveApiKey(ctx, config, companyId);
         const client = new HindsightClient(config.hindsightApiUrl, apiKey, config.requestTimeoutMs);
         const bankId = deriveBankId({ companyId, agentId: bankAgentId, userId }, config);
+        const repo = await projectRepo(ctx, companyId, issueForAttribution?.projectId, issueForAttribution ?? undefined);
         await client.retain(bankId, body, commentId, {
           agentId: bankAgentId,
           companyId,
           issueId,
           commentId,
-        });
+        }, repo, "comment");
         ctx.logger.info("Retained comment to memory", { commentId, bankId });
       } catch (err) {
         ctx.logger.warn("Failed to retain comment", {
@@ -331,7 +327,9 @@ const plugin = definePlugin({
             JSON.stringify(metadata),
             ...records,
           ].join("\n");
-          await client.retain(bank, content, `paperclip-tools-${runId}`, metadata);
+          const assigned = await runRepo(ctx, { companyId, runId, projectId: "" }, issueId ?? undefined);
+          const repo = assigned && !hasOtherTarget(records, assigned) ? assigned : undefined;
+          await client.retain(bank, content, `paperclip-tools-${runId}`, metadata, repo, "tool-history");
           ctx.logger.info("Submitted tool history", { runId, records: records.length });
         } catch {
           // Neither the event payload nor Hindsight's error body belongs in logs.
@@ -356,6 +354,8 @@ const plugin = definePlugin({
 
         const bankId = await toolBankId(ctx, config, runCtx);
 
+        const current = await runRepo(ctx, runCtx);
+        const repo = readScope(params, current);
         // Reuse the run-start recall only when the agent asks the same query;
         // any other query must hit Hindsight, otherwise mid-run lookups would
         // always get the issue-level memories back.
@@ -370,7 +370,7 @@ const plugin = definePlugin({
           stateKey: "recalled-query",
         });
         if (
-          cached &&
+          repo === current && cached &&
           typeof cached === "string" &&
           typeof cachedQuery === "string" &&
           cachedQuery.trim() === query.trim()
@@ -386,7 +386,7 @@ const plugin = definePlugin({
             apiKey,
             config.requestTimeoutMs
           );
-          const response = await client.recall(bankId, query, config.recallBudget ?? "mid");
+          const response = await client.recall(bankId, query, config.recallBudget ?? "mid", repo);
           const memories = formatMemories(response.results);
           return { content: memories || "No relevant memories found." };
         } catch (err) {
@@ -413,14 +413,18 @@ const plugin = definePlugin({
           const bank = await toolBankId(ctx, config, runCtx);
           const key = await resolveApiKey(ctx, config, runCtx.companyId);
           const client = new HindsightClient(config.hindsightApiUrl, key, config.requestTimeoutMs);
+          const repo = readScope(params, await runRepo(ctx, runCtx));
           if (search) {
-            const { results } = await client.searchPages(bank, value);
+            const { results } = await client.searchPages(bank, value, repo);
             if (!results.length) return { content: "No matching Hindsight pages." };
             return {
               content: JSON.stringify(results.map(({ id, name, snippet }) => ({ pageId: id, name, snippet }))),
             };
           }
           const page = await client.readPage(bank, value);
+          if (repo && (repo === "shared" ? page.tags?.length : !page.tags?.includes("repo:" + repo))) {
+            return { content: "Page outside the selected scope. Search again with the intended repository." };
+          }
           return { content: page.body?.trim() ? page.body : "Page has no content yet. Try again after generation." };
         } catch {
           return { content: search ? "Hindsight page search failed." : "Unable to read this Hindsight page." };
@@ -463,10 +467,11 @@ const plugin = definePlugin({
             }
             job = pending;
           } else {
+            const repo = readScope(params, await runRepo(ctx, runCtx));
             const question = (query as string).trim();
             const apiKey = await resolveApiKey(ctx, config, runCtx.companyId);
             const existing = Array.from(reflections.values()).find(
-              (entry) => entry.scope === scope && entry.query === question
+              (entry) => entry.scope === scope && entry.repo === repo && entry.query === question
             );
             if (existing) {
               job = existing;
@@ -475,7 +480,7 @@ const plugin = definePlugin({
                 return { content: "Reflection capacity reached. Try again later." };
               }
               const client = new HindsightClient(config.hindsightApiUrl, apiKey, REFLECTION_DEADLINE_MS);
-              job = { id: randomUUID(), scope, query: question, result: reflect(client, bankId, question) };
+              job = { id: randomUUID(), scope, repo, query: question, result: reflect(client, bankId, question, repo) };
               reflections.set(job.id, job);
               void job.result.then(() => {
                 job.expiry = setTimeout(() => reflections.delete(job.id), RESULT_TTL_MS);
@@ -528,11 +533,12 @@ const plugin = definePlugin({
             apiKey,
             config.requestTimeoutMs
           );
+          const repo = await runRepo(ctx, runCtx);
           await client.retain(bankId, content, undefined, {
             agentId: runCtx.agentId,
             companyId: runCtx.companyId,
             runId: runCtx.runId,
-          });
+          }, repo);
           return { content: "Memory saved." };
         } catch (err) {
           return { content: `Failed to save memory: ${String(err)}` };
