@@ -14,6 +14,8 @@
  *
  * Agent tools (callable mid-run):
  *   hindsight_recall(query)   → search memory, returns relevant context
+ *   hindsight_search_pages(query) → find pages by topic
+ *   hindsight_read_page(pageId) → read the Markdown body
  *   hindsight_reflect(query)  → synthesize an answer from memory
  *   hindsight_retain(content) → store content in memory immediately
  */
@@ -375,6 +377,39 @@ const plugin = definePlugin({
         }
       }
     );
+
+    // ---------------------------------------------------------------------------
+    // Pages use the same bank and access policy as recall.
+    for (const tool of ["hindsight_search_pages", "hindsight_read_page"] as const) {
+      ctx.connectors.register(MEMORY_APP, tool, async (params: unknown, runCtx: ToolRunContext) => {
+        const search = tool === "hindsight_search_pages";
+        const raw = (params as Record<string, unknown> | null)?.[search ? "query" : "pageId"];
+        const value = typeof raw === "string" ? raw.trim() : "";
+        if (search && !value) return { content: "Page search requires a nonblank query." };
+        if (!search && !/^kp-[a-zA-Z0-9_-]+$/.test(value)) {
+          return { content: "Use a pageId returned by hindsight_search_pages." };
+        }
+
+        try {
+          const config = await getConfig(ctx);
+          if (!isAgentEnabled(config, runCtx.agentId)) return { content: DISABLED_FOR_AGENT };
+          const bank = await toolBankId(ctx, config, runCtx);
+          const key = await resolveApiKey(ctx, config, runCtx.companyId);
+          const client = new HindsightClient(config.hindsightApiUrl, key, config.requestTimeoutMs);
+          if (search) {
+            const { results } = await client.searchPages(bank, value);
+            if (!results.length) return { content: "No matching Hindsight pages." };
+            return {
+              content: JSON.stringify(results.map(({ id, name, snippet }) => ({ pageId: id, name, snippet }))),
+            };
+          }
+          const page = await client.readPage(bank, value);
+          return { content: page.body?.trim() ? page.body : "Page has no content yet. Try again after generation." };
+        } catch {
+          return { content: search ? "Hindsight page search failed." : "Unable to read this Hindsight page." };
+        }
+      });
+    }
 
     // ---------------------------------------------------------------------------
     // Tool: hindsight_reflect

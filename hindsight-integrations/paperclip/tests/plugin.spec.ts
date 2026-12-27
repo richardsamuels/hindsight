@@ -1047,6 +1047,69 @@ describe("hindsightApiKeyRef", () => {
   });
 });
 
+describe("Hindsight pages", () => {
+  const run = { agentId: "ag-1", runId: "run-1", companyId: "co-1", projectId: "proj-1" };
+  const search = "hindsight_search_pages";
+  const read = "hindsight_read_page";
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("searches and reads full Markdown with GET in the same derived bank", async () => {
+    const harness = buildHarness();
+    await setupPlugin(harness);
+    const page = { id: "kp-123", name: "Engineering", snippet: "Example", source_query: "private" };
+    const body = "## Lessons\n\n" + "Long reference. ".repeat(800);
+    const fetchMock = mockFetch([
+      { url: "/pages/search", body: { results: [page] } },
+      { url: "/pages/kp-123", body: { name: page.name, body } },
+    ]);
+    vi.stubGlobal("fetch", fetchMock);
+    const found = await harness.executeConnectorTool("memory", search, { query: "A & B" }, {}, run);
+    const hits = JSON.parse((found as { content: string }).content);
+    expect(hits).toEqual([{ pageId: page.id, name: page.name, snippet: page.snippet }]);
+    const result = await harness.executeConnectorTool("memory", read, { pageId: hits[0].pageId }, {}, run);
+    expect(result).toEqual({ content: body });
+    const path = "http://localhost:8888/v1/default/banks/paperclip%3A%3Aco-1%3A%3Aag-1/pages/";
+    expect(fetchMock).toHaveBeenNthCalledWith(1, path + "search?q=A+%26+B", expect.objectContaining({ method: "GET" }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, path + page.id, expect.objectContaining({ method: "GET" }));
+  });
+
+  it("rejects empty searches and malformed page IDs before network access", async () => {
+    const harness = buildHarness();
+    await setupPlugin(harness);
+    vi.stubGlobal("fetch", vi.fn());
+    await harness.executeConnectorTool("memory", search, { query: " " }, {}, run);
+    await harness.executeConnectorTool("memory", read, { pageId: "kp-../other" }, {}, run);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks the agent allowlist on both tools", async () => {
+    const harness = buildHarness({ ...DEFAULT_CONFIG, enabledAgentIds: ["ag-2"] });
+    await setupPlugin(harness);
+    vi.stubGlobal("fetch", vi.fn());
+    for (const tool of [search, read]) {
+      const args = tool === search ? { query: "test" } : { pageId: "kp-test" };
+      const result = await harness.executeConnectorTool("memory", tool, args, {}, run);
+      expect(result).toMatchObject({ content: expect.stringContaining("not enabled") });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes empty matches, pending pages and failures without exposing server errors", async () => {
+    const harness = buildHarness();
+    await setupPlugin(harness);
+    vi.stubGlobal("fetch", mockFetch([
+      { url: "/pages/search", body: { results: [] } },
+      { url: "/pages/kp-empty", body: { body: null } },
+      { url: "/pages/kp-error", body: "sensitive data", status: 500 },
+    ]));
+    const invoke = (tool: string, args: Record<string, string>) =>
+      harness.executeConnectorTool("memory", tool, args, {}, run);
+    expect(await invoke(search, { query: "test" })).toEqual({ content: "No matching Hindsight pages." });
+    expect(await invoke(read, { pageId: "kp-empty" })).toMatchObject({ content: expect.stringContaining("no content yet") });
+    expect(await invoke(read, { pageId: "kp-error" })).toEqual({ content: "Unable to read this Hindsight page." });
+  });
+});
+
 describe("hindsight_reflect tool", () => {
   const run = { agentId: "ag-1", runId: "run-1", companyId: "co-1", projectId: "proj-1" };
   const query = "Why did we stagger backups?";
@@ -1066,6 +1129,8 @@ describe("hindsight_reflect tool", () => {
       timeoutMs: 10_000,
       tools: { kind: "static", list: [
         { name: "hindsight_recall", risk: "read" },
+        { name: "hindsight_search_pages", risk: "read" },
+        { name: "hindsight_read_page", risk: "read" },
         { name: "hindsight_retain", risk: "write" },
       ] },
     });

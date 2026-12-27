@@ -21,7 +21,7 @@ pnpm paperclipai plugin install @vectorize-io/hindsight-paperclip
 Configure the endpoint and bank under **Settings → Plugins → Hindsight Memory**.
 Approve the `connectors.provide` capability. Connect and assign each app separately.
 
-- **Hindsight Memory** grants recall and retain with a 10-second gateway timeout.
+- **Hindsight Memory** grants recall, retain, page search and page reading with a 10-second gateway timeout.
 - **Hindsight Reflection** grants only `hindsight_reflect`. Paperclip allows 60 seconds.
   Each call waits up to 50 seconds. The worker keeps the original Hindsight
   request open for up to five minutes across calls.
@@ -56,6 +56,8 @@ agent.run.started
        └─ recall(issueTitle + description) → cached in plugin state for this run
 
 agent running…
+  ├─ hindsight_search_pages(query) → find reference pages
+  ├─ hindsight_read_page(pageId) → read a page
   ├─ hindsight_recall(query) → cached context if query matches run start, otherwise live recall
   ├─ hindsight_reflect(query) → synthesizes an answer on demand
   └─ hindsight_retain(content) → stores immediately
@@ -82,7 +84,7 @@ Memory is keyed to `companyId` + `agentId` — never to the run ID — so it acc
 | `bankId` | — | Static bank ID used when `dynamicBankId` is `false`. All agents sharing this value read/write the same memory bank |
 | `bankGranularity` | `["company", "agent"]` | Memory isolation when `dynamicBankId` is `true`: per company+agent, per company, or per agent. Add `"user"` for per-user memory isolation (useful for GDPR compliance) |
 | `recallBudget` | `mid` | `low` = fastest, `mid` = balanced, `high` = most thorough |
-| `requestTimeoutMs` | `15000` | HTTP timeout for recall and retain. Reflection has a separate five-minute limit. |
+| `requestTimeoutMs` | `15000` | HTTP timeout for recall, retain and pages. Reflection has a separate five-minute limit. |
 | `autoRetain` | `true` | Automatically retain run output after every run |
 
 ## Bank ID Format
@@ -100,6 +102,10 @@ paperclip::{companyId}::{agentId}::user::{userId}  ← user granularity (per-use
 Agents can call these tools directly during a run:
 
 **`hindsight_recall(query)`** — search memory for relevant context. Called automatically at run start; agents can also call it mid-run for targeted queries. The run-start result is reused only when the agent asks the same query; any other query triggers a live recall.
+
+**`hindsight_search_pages(query)`** — find reference pages by topic in the same bank as recall. Each match includes a name, snippet and `pageId`.
+
+**`hindsight_read_page(pageId)`** — use an ID from search to read the full Markdown body. Both page tools are read-only and belong to Hindsight Memory. They work independently of Hindsight Reflection.
 
 **`hindsight_reflect(query)`** — ask a nonblank question when you need a conclusion across memories. Use `hindsight_recall` to inspect individual matches. Reflect runs only when called and always queries the same configured bank as recall, even if recall has a cached result.
 

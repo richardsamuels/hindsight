@@ -85,6 +85,19 @@ export class HindsightClient {
     });
   }
 
+  async searchPages(bankId: string, query: string) {
+    const path = `/v1/default/banks/${encodeURIComponent(bankId)}/pages/search`;
+    const params = new URLSearchParams({ q: query });
+    return this.request<{ results: Array<{ id: string; name: string; snippet?: string }> }>(
+      "GET", `${path}?${params}`
+    );
+  }
+
+  async readPage(bankId: string, pageId: string) {
+    const path = `/v1/default/banks/${encodeURIComponent(bankId)}/pages/${encodeURIComponent(pageId)}`;
+    return this.request<{ name: string; body: string | null }>("GET", path);
+  }
+
   async reflect(bankId: string, query: string): Promise<{ text: string }> {
     const path = `/v1/default/banks/${encodeURIComponent(bankId)}/reflect`;
     return this.request("POST", path, { query });

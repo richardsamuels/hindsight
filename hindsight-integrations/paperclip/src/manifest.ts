@@ -7,7 +7,7 @@ export const REFLECT_TIMEOUT_MS = 60_000;
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip-plugin-hindsight",
   apiVersion: 1,
-  version: "0.5.1",
+  version: "0.6.0",
   displayName: "Hindsight Memory",
   author: "Vectorize <support@vectorize.io>",
   description:
@@ -117,7 +117,7 @@ const manifest: PaperclipPluginManifestV1 = {
       schemaVersion: 1,
       slug: MEMORY_APP,
       name: "Hindsight Memory",
-      description: "Search and save memories.",
+      description: "Search and save memories, search pages and read their contents.",
       categories: ["ai"],
       branding: { logoUrl: "/brands/apps/api-key-generic.svg" },
       urlPatterns: [],
@@ -126,7 +126,7 @@ const manifest: PaperclipPluginManifestV1 = {
         transport: "plugin",
         auth: "none",
         ownershipModes: ["customer"],
-        whenToUse: "Search and save memories.",
+        whenToUse: "Search and save memories, search pages and read their contents.",
         guidanceMd: "Uses the bank and credentials configured in the Hindsight Memory plugin.",
         riskTier: "S2",
         timeoutMs: 10_000,
@@ -148,6 +148,30 @@ const manifest: PaperclipPluginManifestV1 = {
                     description: "What to search for in memory",
                   },
                 },
+              },
+            },
+            {
+              name: "hindsight_search_pages",
+              risk: "read",
+              displayName: "Search Hindsight Pages",
+              description: "Find shared reference pages by topic. Returns titles, snippets and page IDs for hindsight_read_page.",
+              parametersSchema: {
+                type: "object",
+                additionalProperties: false,
+                required: ["query"],
+                properties: { query: { type: "string", pattern: "\\S" } },
+              },
+            },
+            {
+              name: "hindsight_read_page",
+              risk: "read",
+              displayName: "Read Hindsight Page",
+              description: "Read the full Markdown body of a reference page using its pageId from hindsight_search_pages.",
+              parametersSchema: {
+                type: "object",
+                additionalProperties: false,
+                required: ["pageId"],
+                properties: { pageId: { type: "string", pattern: "^kp-[a-zA-Z0-9_-]+$" } },
               },
             },
             {
