@@ -1316,3 +1316,70 @@ describe("hindsight_reflect tool", () => {
     expect(JSON.stringify(result)).not.toContain("test-key");
   });
 });
+
+describe("raw tool history", () => {
+  const run = { agentId: "ag-1", runId: "run-1", issueId: "iss-1" };
+  const company = { companyId: "co-1" };
+  const config = { ...DEFAULT_CONFIG, toolHistoryAgentIds: [run.agentId] };
+  function event(seq: number, eventType: string, payload: unknown) {
+    return { ...run, ...company, seq, eventType, payload: { prpEvent: { itemId: "call", payload } } };
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(["finished", "failed", "cancelled"] as const)("retains ordered calls across pages on %s", async (terminal) => {
+    const harness = buildHarness(config);
+    await setupPlugin(harness);
+    const first = [
+      event(1, "item.started", { item: { type: "tool_use", input: { arg: "--wrong" } } }),
+      event(2, "tool.execution.completed", { status: "failed", exitCode: 1, output: "invalid flag" }),
+      event(3, "item.completed", { item: { type: "agentMessage", text: "exclude" } }),
+      event(4, "item.completed", { item: { type: "reasoning", text: "exclude" } }),
+    ];
+    const second = [
+      event(5, "tool.execution.started", { name: "build --fixed" }),
+      event(6, "tool.execution.completed", { exitCode: 0, output: "built" }),
+      event(7, "item.completed", { item: { type: "tool_result", result: "success" } }),
+      event(8, "item.completed", { item: { type: "webSearch", query: "build docs" } }),
+    ];
+    const mock = mockFetch([
+      { url: "afterSeq=0", body: first }, { url: "afterSeq=4", body: second },
+      { url: "afterSeq=8", body: [] }, { url: /memories$/, body: {} },
+    ]);
+    vi.stubGlobal("fetch", mock);
+    await harness.emit(`agent.run.${terminal}`, run, company);
+    expect(mock).toHaveBeenCalledTimes(4);
+    const [url, init] = vi.mocked(fetch).mock.calls[3];
+    expect(url).toContain("paperclip%3A%3Aco-1%3A%3Aag-1/memories");
+    const [item] = JSON.parse(String(init?.body)).items;
+    expect(item.document_id).toBe("paperclip-tools-run-1");
+    expect(item.metadata).toMatchObject({ ...run, ...company });
+    expect(item.content).not.toContain("exclude");
+    expect(item.content).toMatch(/--wrong.*invalid flag.*build --fixed.*built.*success.*build docs/s);
+  });
+
+  it.each([{}, { toolHistoryAgentIds: ["other"] }, { ...config, enabledAgentIds: ["other"] }])(
+    "makes no requests without both permissions", async (options) => {
+      const harness = buildHarness({ ...DEFAULT_CONFIG, ...options });
+      await setupPlugin(harness);
+      vi.stubGlobal("fetch", vi.fn());
+      await harness.emit("agent.run.finished", run, company);
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([{ agentId: "other" }, { companyId: "other" }, { runId: "other" }, { seq: 1 }])(
+    "never submits partial or mismatched histories", async (change) => {
+      const harness = buildHarness(config);
+      await setupPlugin(harness);
+      const row = event(1, "tool.execution.completed", { output: "test" });
+      const mock = mockFetch([
+        { url: "afterSeq=0", body: [row, { ...row, seq: 2, ...change }] },
+        { url: "afterSeq=", body: [] },
+      ]);
+      vi.stubGlobal("fetch", mock);
+      await harness.emit("agent.run.failed", run, company);
+      expect(mock).toHaveBeenCalledTimes(1);
+      expect(String(mock.mock.calls[0][0])).toContain("/heartbeat-runs/run-1/events");
+    }
+  );
+});

@@ -7,7 +7,7 @@ export const REFLECT_TIMEOUT_MS = 60_000;
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip-plugin-hindsight",
   apiVersion: 1,
-  version: "0.6.0",
+  version: "0.7.0",
   displayName: "Hindsight Memory",
   author: "Vectorize <support@vectorize.io>",
   description:
@@ -102,6 +102,20 @@ const manifest: PaperclipPluginManifestV1 = {
         description:
           "Automatically retain the full body of every issue comment to Hindsight. Agents can still store memories explicitly with the hindsight_retain tool when this is off.",
         default: true,
+      },
+      toolHistoryAgentIds: {
+        type: "array",
+        title: "Raw tool history agent IDs",
+        description: "Store these agents’ tool calls and outputs in Hindsight without additional redaction. May include secrets. Empty disables capture.",
+        items: { type: "string" },
+        default: [],
+      },
+      paperclipPort: {
+        type: "integer",
+        title: "Local Paperclip API port for tool history",
+        minimum: 1,
+        maximum: 65535,
+        default: 3100,
       },
       enabledAgentIds: {
         type: "array",

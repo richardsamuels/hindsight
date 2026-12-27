@@ -57,6 +57,8 @@ hindsight-api
 | `bankGranularity`    | `["company", "agent"]`     | Memory isolation when `dynamicBankId` is `true`: per company+agent, per company, or per agent. Add `"user"` for per-user memory isolation (useful for GDPR compliance) |
 | `recallBudget`       | `mid`                      | `low` = fastest, `mid` = balanced, `high` = most thorough                                                                                                              |
 | `requestTimeoutMs`   | `15000`                    | HTTP timeout for recall, retain and pages. Reflection has a separate five-minute limit.                                            |
+| `toolHistoryAgentIds` | `[]` | Agent IDs whose tool calls and results should be retained |
+| `paperclipPort` | `3100` | Local Paperclip port for tool history |
 | `autoRetain`         | `true`                     | Automatically retain the full body of every issue comment. Set `false` to turn comment retention off                                                                   |
 | `enabledAgentIds`    | —                          | Restrict memory access to these agent IDs only. Leave empty to enable for all agents (default)                                                                         |
 
@@ -111,19 +113,23 @@ issue.comment.created
   └─ retain(full comment body via ctx.issues.listComments)
        └─ bank attribution: agent comment author when present; otherwise issue assignee
 
-agent.run.finished
-  └─ no-op (subscription kept for future use when payload carries output)
+agent.run.finished / agent.run.failed / agent.run.cancelled
+  └─ optionally retain tool events for selected agents
 ```
 
-`autoRetain` gates the `issue.comment.created` handler above. It does not make
-`agent.run.finished` retain run output: Paperclip's run-finished payload does not
-carry the agent's output, so that handler has nothing to store. Setting
-`autoRetain` to `false` therefore turns off comment retention, and agents can
-still store memories explicitly with `hindsight_retain`.
+### Optional raw tool history
+
+Set `toolHistoryAgentIds` to select agents. The plugin also respects `enabledAgentIds`. Comment retention has a separate switch, `autoRetain`.
+
+On success, failure, timeout or cancellation the plugin reads the local Paperclip events API on `127.0.0.1` without credentials. This requires a local instance that permits those reads. It stores one document per run with tool activity, keyed by `paperclip-tools-<runId>`. No historical import runs on activation. If event retrieval fails, check the plugin logs. There is no automatic replay.
+
+**Tool inputs and results can contain credentials, source code and private data.** The plugin preserves the values Paperclip returns, including any existing truncation or redaction. It performs no additional scanning. The bank and its configured model providers can receive this data. Chat and reasoning events are excluded.
 
 The bundled plugin manifest declares the `issues.read` and `issue.comments.read` capabilities needed by the new SDK calls, so Paperclip may prompt for these on first install or upgrade.
 
-By default, memory is keyed to `companyId` + `agentId`, and never to the Paperclip session or run ID, so it survives across any number of runs. `bankGranularity` controls which of those parts the key is built from; the run ID is only ever used for run-scoped plugin state such as the cached recall.
+By default, memory is keyed to `companyId` + `agentId`, and never to the Paperclip session or run ID, so it survives across any number of runs. `bankGranularity` controls which of those parts the key is built from; the optional tool history uses the run ID as part of its document ID.
+
+For a read-only compatibility check, set `PAPERCLIP_TEST_RUN_ID` to a local run with tool activity and run `npm test`. The live test uses port 3100 and never sends events to Hindsight.
 
 ## Development
 

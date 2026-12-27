@@ -66,9 +66,17 @@ issue.comment.created
   └─ retain(full comment body via ctx.issues.listComments)
        └─ bank attribution: agent comment author when present; otherwise issue assignee
 
-agent.run.finished
-  └─ no-op (subscription kept for future use when payload carries output)
+agent.run.finished / agent.run.failed / agent.run.cancelled
+  └─ optionally retain tool events for selected agents
 ```
+
+### Optional raw tool history
+
+Set `toolHistoryAgentIds` to select agents. The plugin also respects `enabledAgentIds`. Comment retention has a separate switch, `autoRetain`.
+
+On success, failure, timeout or cancellation the plugin reads the local Paperclip events API on `127.0.0.1` without credentials. This requires a local instance that permits those reads. It stores one document per run with tool activity, keyed by `paperclip-tools-<runId>`. No historical import runs on activation. If event retrieval fails, check the plugin logs. There is no automatic replay.
+
+**Tool inputs and results can contain credentials, source code and private data.** The plugin preserves the values Paperclip returns, including any existing truncation or redaction. It performs no additional scanning. The bank and its configured model providers can receive this data. Chat and reasoning events are excluded.
 
 The bundled plugin manifest declares the `issues.read` and `issue.comments.read` capabilities needed by the new SDK calls, so Paperclip may prompt for these on first install or upgrade.
 
@@ -85,7 +93,9 @@ Memory is keyed to `companyId` + `agentId` — never to the run ID — so it acc
 | `bankGranularity` | `["company", "agent"]` | Memory isolation when `dynamicBankId` is `true`: per company+agent, per company, or per agent. Add `"user"` for per-user memory isolation (useful for GDPR compliance) |
 | `recallBudget` | `mid` | `low` = fastest, `mid` = balanced, `high` = most thorough |
 | `requestTimeoutMs` | `15000` | HTTP timeout for recall, retain and pages. Reflection has a separate five-minute limit. |
-| `autoRetain` | `true` | Automatically retain run output after every run |
+| `toolHistoryAgentIds` | `[]` | Agent IDs whose tool calls and results should be retained |
+| `paperclipPort` | `3100` | Local Paperclip port for tool history |
+| `autoRetain` | `true` | Automatically retain issue comments |
 
 ## Bank ID Format
 
