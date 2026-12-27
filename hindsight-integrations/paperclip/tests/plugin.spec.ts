@@ -1076,7 +1076,7 @@ describe("hindsight_reflect tool", () => {
         name: "hindsight_reflect",
         risk: "read",
         parametersSchema: {
-          required: ["query"],
+          oneOf: [{ required: ["query"] }, { required: ["reflectionId"] }],
           additionalProperties: false,
           properties: { query: { type: "string", pattern: "\\S" } },
         },
@@ -1088,25 +1088,83 @@ describe("hindsight_reflect tool", () => {
       .rejects.toThrow("No connector tool handler");
   });
 
-  it.each([
-    [20_000, "synthesized"],
-    [58_000, "Memory reflection timed out"],
-  ] as const)("handles a %i ms reflection independently of the recall timeout", async (delay, expected) => {
+  async function delayedReflection(delay: number) {
     const harness = buildHarness({ ...DEFAULT_CONFIG, requestTimeoutMs: 15_000 });
     await setupPlugin(harness);
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
+    const fetch = vi.fn((_url: string, init: RequestInit) =>
       new Promise<Response>((resolve, reject) => {
-        const timer = setTimeout(() => resolve(Response.json({ text: "synthesized" })), delay);
+        const timer = setTimeout(() => resolve(Response.json({ text: "full answer" })), delay);
         init.signal?.addEventListener("abort", () => {
           clearTimeout(timer);
           reject(new DOMException("aborted", "AbortError"));
         });
       })
     );
-    const result = harness.executeConnectorTool("reflection", "hindsight_reflect", { query }, {}, run);
-    await vi.advanceTimersByTimeAsync(Math.min(delay, 55_000));
-    expect(await result).toMatchObject({ content: expect.stringContaining(expected) });
+    vi.stubGlobal("fetch", fetch);
+    const call = (params: object, actor = run, connection = {}) =>
+      harness.executeConnectorTool("reflection", "hindsight_reflect", params, connection, actor);
+    return { call, fetch };
+  }
+
+  function pendingId(result: { content: string }) {
+    expect(result.content).toContain("Reflection pending");
+    const id = result.content.match(/"reflectionId":"([^"]+)"/)?.[1];
+    expect(id).toBeTruthy();
+    return id!;
+  }
+
+  it("keeps the full request alive across polls and duplicate submissions", async () => {
+    const { call, fetch } = await delayedReflection(123_000);
+    const first = call({ query });
+    const duplicate = call({ query });
+    await vi.advanceTimersByTimeAsync(50_000);
+    const reflectionId = pendingId(await first);
+    expect(pendingId(await duplicate)).toBe(reflectionId);
+    const poll = call({ reflectionId });
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(pendingId(await poll)).toBe(reflectionId);
+    const last = call({ reflectionId });
+    await vi.advanceTimersByTimeAsync(23_000);
+    expect(await last).toEqual({ content: "full answer" });
+    expect((await call({ reflectionId })).content).toContain("unavailable");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({ query });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("isolates answers by caller and delivers a result completed between polls", async () => {
+    const { call, fetch } = await delayedReflection(58_000);
+    const first = call({ query });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const params = { reflectionId: pendingId(await first) };
+    for (const actor of [{ agentId: "other" }, { companyId: "other" }, { runId: "other" }]) {
+      expect((await call(params, { ...run, ...actor })).content).toContain("unavailable");
+    }
+    expect((await call(params, run, { grantId: "other" })).content).toContain("unavailable");
+    expect((await call({ ...params, query })).content).toContain("either");
+    expect(await call(params)).toEqual({ content: "full answer" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("expires unread results without submitting the question again", async () => {
+    const { call, fetch } = await delayedReflection(58_000);
+    const first = call({ query });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect((await call({ reflectionId: pendingId(await first) })).content).toContain("unavailable");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("enforces a single five-minute deadline across all polls", async () => {
+    const { call, fetch } = await delayedReflection(400_000);
+    const first = call({ query });
+    await vi.advanceTimersByTimeAsync(260_000);
+    const poll = call({ reflectionId: pendingId(await first) });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect((await poll).content).toContain("timed out after five minutes");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("calls native Reflect with the run's bank and secret", async () => {

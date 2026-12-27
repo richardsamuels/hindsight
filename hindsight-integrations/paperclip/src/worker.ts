@@ -18,6 +18,7 @@
  *   hindsight_retain(content) → store content in memory immediately
  */
 
+import { randomUUID } from "node:crypto";
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import type { EnvSecretRefBinding, PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { HindsightClient, formatMemories } from "./client.js";
@@ -101,6 +102,31 @@ async function toolBankId(ctx: PluginContext, config: PluginConfig, runCtx: Tool
   }
 
   return deriveBankId({ companyId: runCtx.companyId, agentId: runCtx.agentId, userId }, config);
+}
+
+const REFLECTION_DEADLINE_MS = 300_000;
+const RESULT_TTL_MS = 120_000;
+const MAX_REFLECTIONS = 32;
+
+interface Reflection {
+  id: string;
+  scope: string;
+  query: string;
+  result: Promise<string>;
+  expiry?: ReturnType<typeof setTimeout>;
+}
+
+async function reflect(client: HindsightClient, bank: string, query: string): Promise<string> {
+  try {
+    const response = await client.reflect(bank, query);
+    return response?.text?.trim() || "Hindsight returned no reflection.";
+  } catch (err) {
+    // Settle even when the agent is between polls. Never return provider error bodies.
+    if (err instanceof Error && err.name === "AbortError") {
+      return "Memory reflection timed out after five minutes.";
+    }
+    return "Memory reflection failed. Check the Hindsight connection and plugin settings.";
+  }
 }
 
 const plugin = definePlugin({
@@ -353,40 +379,74 @@ const plugin = definePlugin({
     // ---------------------------------------------------------------------------
     // Tool: hindsight_reflect
     // ---------------------------------------------------------------------------
+    // The gateway limits each invocation to 60s. Keep one HTTP request alive
+    // across polls and bound both concurrency and the lifetime of unread answers.
+    const reflections = new Map<string, Reflection>();
     ctx.connectors.register(
       REFLECT_APP,
       "hindsight_reflect",
       async (params: unknown, runCtx: ToolRunContext) => {
-        const query = (params as { query?: unknown } | null)?.query;
-        if (typeof query !== "string" || !query.trim()) {
+        const { query, reflectionId } = (params ?? {}) as { query?: unknown; reflectionId?: unknown };
+        if (reflectionId === undefined && (typeof query !== "string" || !query.trim())) {
           return { content: "Memory reflection requires a nonblank query." };
+        }
+        if (reflectionId !== undefined && (typeof reflectionId !== "string" || !reflectionId || query !== undefined)) {
+          return { content: "Provide either a query or a pending reflectionId." };
         }
 
         try {
           const config = await getConfig(ctx);
-          if (!isAgentEnabled(config, runCtx.agentId)) {
-            return { content: DISABLED_FOR_AGENT };
-          }
+          if (!isAgentEnabled(config, runCtx.agentId)) return { content: DISABLED_FOR_AGENT };
 
           const bankId = await toolBankId(ctx, config, runCtx);
-          const apiKey = await resolveApiKey(ctx, config, runCtx.companyId);
-          const client = new HindsightClient(
-            config.hindsightApiUrl,
-            apiKey,
-            // Leave time for Paperclip to deliver the result before its gateway deadline.
-            REFLECT_TIMEOUT_MS - 5_000
-          );
-          const response = await client.reflect(bankId, query.trim());
-          return { content: response?.text?.trim() || "Hindsight returned no reflection." };
-        } catch (err) {
-          if (err instanceof Error && err.name === "AbortError") {
-            return { content: "Memory reflection timed out after 55 seconds." };
+          const scope = JSON.stringify([
+            runCtx.companyId, runCtx.agentId, runCtx.runId, runCtx.projectId,
+            runCtx.connection?.id, runCtx.connection?.grantId, bankId, config.hindsightApiUrl,
+          ]);
+          let job: Reflection;
+          if (typeof reflectionId === "string") {
+            const pending = reflections.get(reflectionId);
+            if (!pending || pending.scope !== scope) {
+              return { content: "Reflection unavailable in this run. Start again with the original query." };
+            }
+            job = pending;
+          } else {
+            const question = (query as string).trim();
+            const apiKey = await resolveApiKey(ctx, config, runCtx.companyId);
+            const existing = Array.from(reflections.values()).find(
+              (entry) => entry.scope === scope && entry.query === question
+            );
+            if (existing) {
+              job = existing;
+            } else {
+              if (reflections.size >= MAX_REFLECTIONS) {
+                return { content: "Reflection capacity reached. Try again later." };
+              }
+              const client = new HindsightClient(config.hindsightApiUrl, apiKey, REFLECTION_DEADLINE_MS);
+              job = { id: randomUUID(), scope, query: question, result: reflect(client, bankId, question) };
+              reflections.set(job.id, job);
+              void job.result.then(() => {
+                job.expiry = setTimeout(() => reflections.delete(job.id), RESULT_TTL_MS);
+                job.expiry.unref();
+              });
+            }
           }
-          // Client errors may include sensitive response bodies.
-          return {
-            content:
-              "Memory reflection failed. Check the Hindsight connection and plugin settings.",
-          };
+
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const pending = new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), REFLECT_TIMEOUT_MS - 10_000);
+          });
+          const answer = await Promise.race([job.result, pending]);
+          clearTimeout(timer);
+          if (answer === null) {
+            return { content: 'Reflection pending. Call hindsight_reflect again now with only {"reflectionId":"' +
+              job.id + '"}. Keep polling until the answer arrives.' };
+          }
+          clearTimeout(job.expiry);
+          reflections.delete(job.id);
+          return { content: answer };
+        } catch {
+          return { content: "Memory reflection failed. Check the Hindsight connection and plugin settings." };
         }
       }
     );

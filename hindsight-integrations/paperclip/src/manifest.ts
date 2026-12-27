@@ -7,7 +7,7 @@ export const REFLECT_TIMEOUT_MS = 60_000;
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip-plugin-hindsight",
   apiVersion: 1,
-  version: "0.5.0",
+  version: "0.5.1",
   displayName: "Hindsight Memory",
   author: "Vectorize <support@vectorize.io>",
   description:
@@ -92,7 +92,7 @@ const manifest: PaperclipPluginManifestV1 = {
         type: "number",
         title: "Request Timeout (ms)",
         description:
-          "Timeout for recall and retain requests. Reflection has a separate 55-second deadline. Raise it for self-hosted instances where recall on long issue descriptions takes longer than the default.",
+          "Timeout for recall and retain requests. Reflection has a separate five-minute deadline. Raise it for self-hosted instances where recall on long issue descriptions takes longer than the default.",
         minimum: 1000,
         default: 15000,
       },
@@ -196,12 +196,13 @@ const manifest: PaperclipPluginManifestV1 = {
               risk: "read",
               displayName: "Reflect on Memory",
               description:
-                "Ask Hindsight to synthesize an answer across memories. Use hindsight_recall for individual facts.",
+                "Start a reflection with query. If pending, call this tool again with only the returned reflectionId until it finishes. Each poll waits for the same answer.",
               parametersSchema: {
                 type: "object",
-                required: ["query"],
+                oneOf: [{ required: ["query"] }, { required: ["reflectionId"] }],
                 additionalProperties: false,
                 properties: {
+                  reflectionId: { type: "string", minLength: 1, description: "Pending reflection in this run" },
                   query: { type: "string", pattern: "\\S", description: "Question to answer from memory" },
                 },
               },
