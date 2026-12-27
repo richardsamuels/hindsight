@@ -40,7 +40,7 @@ interface PluginConfig {
   recallBudget?: "low" | "mid" | "high";
   requestTimeoutMs?: number;
   autoRetain?: boolean;
-  toolHistoryAgentIds?: string[];
+  captureToolHistory?: boolean;
   paperclipPort?: number;
   enabledAgentIds?: string[];
 }
@@ -308,13 +308,13 @@ const plugin = definePlugin({
     });
 
     // ---------------------------------------------------------------------------
-    // Fetch structured events only for agents explicitly selected for raw retention.
+    // Tool history follows the same agent access rules as memory.
     for (const type of ["agent.run.finished", "agent.run.failed", "agent.run.cancelled"] as const) {
       ctx.events.on(type, async (event) => {
         const { agentId, runId, issueId, status } = event.payload as RunFinishedPayload;
         const { companyId } = event;
         const config = await getConfig(ctx);
-        if (!companyId || !agentId || !runId || !config.toolHistoryAgentIds?.includes(agentId) ||
+        if (!companyId || !agentId || !runId || config.captureToolHistory !== true ||
             !isAgentEnabled(config, agentId)) return;
 
         let stage = "reading Paperclip events";

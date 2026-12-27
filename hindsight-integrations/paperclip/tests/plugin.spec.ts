@@ -1320,7 +1320,7 @@ describe("hindsight_reflect tool", () => {
 describe("raw tool history", () => {
   const run = { agentId: "ag-1", runId: "run-1", issueId: "iss-1" };
   const company = { companyId: "co-1" };
-  const config = { ...DEFAULT_CONFIG, toolHistoryAgentIds: [run.agentId] };
+  const config = { ...DEFAULT_CONFIG, captureToolHistory: true };
   function event(seq: number, eventType: string, payload: unknown) {
     return { ...run, ...company, seq, eventType, payload: { prpEvent: { itemId: "call", payload } } };
   }
@@ -1357,7 +1357,22 @@ describe("raw tool history", () => {
     expect(item.content).toMatch(/--wrong.*invalid flag.*build --fixed.*built.*success.*build docs/s);
   });
 
-  it.each([{}, { toolHistoryAgentIds: ["other"] }, { ...config, enabledAgentIds: ["other"] }])(
+  it("captures newly added agents without per-agent configuration", async () => {
+    const harness = buildHarness(config);
+    await setupPlugin(harness);
+    const agentId = "new-agent";
+    const mock = mockFetch([
+      { url: "afterSeq=0", body: [{ ...event(1, "tool.execution.completed", { exitCode: 0 }), agentId }] },
+      { url: "afterSeq=1", body: [] },
+      { url: /memories$/, body: {} },
+    ]);
+    vi.stubGlobal("fetch", mock);
+    await harness.emit("agent.run.finished", { ...run, agentId }, company);
+    expect(mock).toHaveBeenCalledTimes(3);
+    expect(mock.mock.calls[2][0]).toContain("new-agent/memories");
+  });
+
+  it.each([{}, { captureToolHistory: false }, { toolHistoryAgentIds: [run.agentId] }, { ...config, enabledAgentIds: ["other"] }])(
     "makes no requests without both permissions", async (options) => {
       const harness = buildHarness({ ...DEFAULT_CONFIG, ...options });
       await setupPlugin(harness);

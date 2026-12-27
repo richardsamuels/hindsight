@@ -67,12 +67,12 @@ issue.comment.created
        └─ bank attribution: agent comment author when present; otherwise issue assignee
 
 agent.run.finished / agent.run.failed / agent.run.cancelled
-  └─ optionally retain tool events for selected agents
+  └─ optionally retain tool events for all enabled agents
 ```
 
 ### Optional raw tool history
 
-Set `toolHistoryAgentIds` to select agents. The plugin also respects `enabledAgentIds`. Comment retention has a separate switch, `autoRetain`.
+Turn on **Capture tool history** to include every current and future agent allowed by `enabledAgentIds`. When upgrading from 0.7, enable this switch explicitly. The previous per-agent list has no effect. Comment retention has a separate switch, `autoRetain`.
 
 On success, failure, timeout or cancellation the plugin reads the local Paperclip events API on `127.0.0.1` without credentials. This requires a local instance that permits those reads. It stores one document per run with tool activity, keyed by `paperclip-tools-<runId>`. No historical import runs on activation. If event retrieval fails, check the plugin logs. There is no automatic replay.
 
@@ -93,7 +93,7 @@ Memory is keyed to `companyId` + `agentId` — never to the run ID — so it acc
 | `bankGranularity` | `["company", "agent"]` | Memory isolation when `dynamicBankId` is `true`: per company+agent, per company, or per agent. Add `"user"` for per-user memory isolation (useful for GDPR compliance) |
 | `recallBudget` | `mid` | `low` = fastest, `mid` = balanced, `high` = most thorough |
 | `requestTimeoutMs` | `15000` | HTTP timeout for recall, retain and pages. Reflection has a separate five-minute limit. |
-| `toolHistoryAgentIds` | `[]` | Agent IDs whose tool calls and results should be retained |
+| `captureToolHistory` | `false` | Capture raw tool calls and results for all enabled agents |
 | `paperclipPort` | `3100` | Local Paperclip port for tool history |
 | `autoRetain` | `true` | Automatically retain issue comments |
 
